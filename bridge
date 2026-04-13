@@ -1,0 +1,77 @@
+<?php
+/**
+ * PipFlow MT4/MT5 Bridge — bridge.php
+ * =====================================
+ * Handles all broker connections and relays commands
+ * to the MT5 Windows bridge server running on your VPS or PC.
+ *
+ * Upload this to your cPanel alongside platform.php and index.php
+ *
+ * HOW IT WORKS:
+ * Browser → bridge.php (your cPanel domain) → mt_bridge_server.py (your Windows PC/VPS)
+ * This means your MT5 bridge URL stays hidden from users.
+ */
+
+session_start();
+
+// ── Auth check ────────────────────────────────────────────────────────────
+if (!isset($_SESSION['auth']) || $_SESSION['auth'] !== true) {
+    http_response_code(401);
+    echo json_encode(['success' => false, 'error' => 'Unauthorized']);
+    exit;
+}
+
+header('Content-Type: application/json');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type');
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    exit;
+}
+
+// ── MT Bridge Server URL ──────────────────────────────────────────────────
+// This is the URL of your mt_bridge_server.py running on Windows PC/VPS
+// Change this to your ngrok URL or VPS IP when deploying
+define('MT_BRIDGE_URL', getenv('MT_BRIDGE_URL') ?: 'http://localhost:5000');
+
+// ── Route request to bridge ───────────────────────────────────────────────
+$method   = $_SERVER['REQUEST_METHOD'];
+$path     = $_GET['path'] ?? 'ping';
+$body     = file_get_contents('php://input');
+
+// Relay to bridge server
+$url  = rtrim(MT_BRIDGE_URL, '/') . '/' . ltrim($path, '/');
+$opts = [
+    'http' => [
+        'method'  => $method,
+        'header'  => "Content-Type: application/json\r\n",
+        'content' => $body,
+        'timeout' => 10,
+        'ignore_errors' => true,
+    ]
+];
+
+// Append query string for GET requests
+if ($method === 'GET' && !empty($_SERVER['QUERY_STRING'])) {
+    $qs = $_SERVER['QUERY_STRING'];
+    $qs = preg_replace('/path=[^&]*&?/', '', $qs);
+    if ($qs) $url .= '?' . $qs;
+}
+
+$ctx      = stream_context_create($opts);
+$response = @file_get_contents($url, false, $ctx);
+
+if ($response === false) {
+    // Bridge server not reachable
+    echo json_encode([
+        'success'  => false,
+        'error'    => 'MT Bridge server not reachable. Start mt_bridge_server.py on your Windows PC or VPS.',
+        'bridge'   => MT_BRIDGE_URL,
+        'tip'      => 'Run: python mt_bridge_server.py  OR  set MT_BRIDGE_URL environment variable in cPanel'
+    ]);
+    exit;
+}
+
+// Return bridge response directly
+echo $response;
